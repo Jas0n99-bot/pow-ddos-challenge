@@ -21,7 +21,7 @@ If you wanted to be truely nefarious for a known bot, you could force the highes
 - Optimized with Nginx internal table shortcuts for better performance
 - Included the hostname and uri as part of the challenge and some tracking methods to prevent cross-site issues / exploitation / race conditions
 - Additional server side and client side (JavaScript) suspicion tests
-- Difficulty level 7 "honeypot" - only fake engines trigger this, then get rejected after wasting their time
+- Difficulty 28 "honeypot" - only fake engines trigger this, then get rejected after wasting their time
 - Suspiciously fast solve detection with random jitter and rechallenge (helps prevent against SHA256 acceleration methods)
 - JavaScript timing delay with server-side verification / notification / penalty
 - Some very basic minification stripping comments, newlines, and excessive spaces from output
@@ -44,7 +44,9 @@ http {
             local OK = ngx.OK
 
             -- Define difficulty for additional customizations before running PoW test.
-            local difficulty = 3
+            -- Difficulty is now measured in BITS (1-28). Each level = 2x harder.
+            -- Default 12 bits = 4,096 hashes (equivalent to old difficulty 3)
+            local difficulty = 12
 
             -- Example: Skip PoW for whitelisted URIs based on a Nginx map
             if ngx_var.bypass_uri == "1" then
@@ -53,7 +55,7 @@ http {
 
             -- Example: You could boost based on a Nginx map
             if ngx_var.bad_bot == "1" then
-                difficulty = difficulty + 1
+                difficulty = difficulty + 4  -- Add 4 bits (~16x harder)
             end
 
             local pow = require("pow_gatekeeper")
