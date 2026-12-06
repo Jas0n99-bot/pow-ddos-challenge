@@ -319,26 +319,23 @@ local function verify_solution(challenge, nonce, difficulty)
     local digest = sha:final()
     local hex = str.to_hex(digest)
     
-    -- Count leading zero BITS (not hex digits)
-    -- difficulty is now in bits (1-28)
-    -- Each hex digit = 4 bits
-    -- We check the hash as bytes and count leading zero bits
+    -- Count leading zero BITS (not hex digits).
+    -- difficulty is now in bits (1-28).
+    -- Walk the raw digest bytes and count leading zero bits using plain Lua
+    -- arithmetic (no bit library required), stopping at the first 1 bit.
     local zero_bits = 0
     for i = 1, #digest do
         local byte = digest:byte(i)
         if byte == 0 then
             zero_bits = zero_bits + 8
         else
-            -- Count leading zeros in this byte
-            local leading_zeros = 0
-            for bit = 7, 0, -1 do
-                if bit.band(byte, bit.lshift(1, bit)) == 0 then
-                    leading_zeros = leading_zeros + 1
-                else
-                    break
-                end
+            -- Count leading zeros within this byte by testing each bit mask
+            -- from the most-significant (0x80) down to the least (0x01).
+            local mask = 0x80
+            while mask > 0 and (byte % (mask * 2)) < mask do
+                zero_bits = zero_bits + 1
+                mask = math_floor(mask / 2)
             end
-            zero_bits = zero_bits + leading_zeros
             break
         end
     end
@@ -714,10 +711,11 @@ function _M.check(custom_difficulty)
                     
                     // Detect teleports (>500px instant jump is suspicious)
                     if (distance > 500 && timeDelta < 16) {
-        mouseTeleports++;
-        // console.log('Teleport detected!', { distance, timeDelta });
-    }
+                        mouseTeleports++;
+                        // console.log('Teleport detected!', { distance, timeDelta });
+                    }
                 }
+            }
             lastMouseTime = now;
         });
 
@@ -897,10 +895,9 @@ function _M.check(custom_difficulty)
         // Final difficulty will be determined by server after client suspicion score submission       
         async function solve(challenge) {
             const DIFFICULTY = parseServerDifficulty(challenge);
-            // Target: hash must start with DIFFICULTY zero bits
-            // Each hex digit = 4 bits, so we need DIFFICULTY/4 hex zeros (rounded up)
-            const HEX_ZEROS = Math.ceil(DIFFICULTY / 4);
-            const TARGET = '0'.repeat(HEX_ZEROS);
+            // Target: hash must start with DIFFICULTY zero bits.
+            // We count leading zero bits directly from the hash bytes so that
+            // partial hex-digit (nibble) levels work, e.g. 12 bits == "000".
             status(`Computing proof-of-work (Difficulty: ${DIFFICULTY} bits)...`);
 
             const startTime = performance.now();
@@ -911,17 +908,17 @@ function _M.check(custom_difficulty)
             while (true) {
                 for (let i = 0; i < CHUNK_SIZE; i++) {
                     hash = await sha256(challenge + nonce);
-                    // Check if hash starts with required number of zero BITS
-                    // Convert to bytes and count leading zero bits
+                    // Count leading zero BITS in the hex hash.
+                    // Each hex char is 4 bits.
                     let zeroBits = 0;
-                    for (let j = 0; j < hash.length; j += 2) {
-                        const byte = parseInt(hash.slice(j, j+2), 16);
-                        if (byte === 0) {
-                            zeroBits += 8;
+                    for (let j = 0; j < hash.length; j++) {
+                        const nibble = parseInt(hash[j], 16);
+                        if (nibble === 0) {
+                            zeroBits += 4;
                         } else {
-                            // Count leading zeros in this byte
-                            for (let bit = 7; bit >= 0; bit--) {
-                                if ((byte & (1 << bit)) === 0) {
+                            // Count leading zeros within this nibble (4 bits).
+                            for (let bit = 3; bit >= 0; bit--) {
+                                if ((nibble & (1 << bit)) === 0) {
                                     zeroBits++;
                                 } else {
                                     break;
@@ -1032,7 +1029,7 @@ function _M.check(custom_difficulty)
 </html>]]
 
         -- Some very basic minification stripping comments, newlines, and excessive spaces
-        html = html:gsub("([^:])//[^\\n]*", "%1")
+        html = html:gsub("([^:])//[^\n]*", "%1")
         html = html:gsub("\n+", " ")
         html = html:gsub("  +", " ")
         html = html:gsub(">%s+<", "><")
