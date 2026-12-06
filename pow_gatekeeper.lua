@@ -10,11 +10,11 @@
     Custom fork by: Jas0n99
     https://github.com/Jas0n99/pow-ddos-challenge
 
-    Version: 1.1.8
-    Last Updated: 2026-07-13
+    Version: 2.0.0
+    Last Updated: 2026-12-06
 
     Security Features:
-    - SHA256 proof-of-work with configurable difficulty (1-7)
+    - SHA256 proof-of-work with configurable difficulty (1-28 bits)
     - HMAC-signed challenges with embedded difficulty and timestamps (tamper-proof)
     - Server-side bot fingerprinting from HTTP headers
     - Client-side bot fingerprinting from JavaScript (defense in depth, can increase difficulty)
@@ -23,7 +23,7 @@
     - IP rate limiting on challenge requests
     - Secure proxy mode configuration (prevents IP spoofing)
     - Three-phase challenge: client suspicion score calculated and sent back first before recieving final difficulty and challenge
-    - Difficulty 7 "honeypot" - only fake engines trigger this, then get rejected after wasting their time
+    - Difficulty 28 "honeypot" - only fake engines trigger this, then get rejected after wasting their time
     - JavaScript timing delay with server-side verification / notification
     - Suspiciously fast solve detection with rechallenge mechanism
     - robots.txt, ads.txt, favicon.ico, and /.well-known/ bypass due to necessary universal access
@@ -42,6 +42,38 @@
         signature-timestamp-difficulty
         To preventing tampering, the signature covers IP + host + uri + timestamp + difficulty + secret
     
+    Difficulty Scale (leading zero BITS in SHA256 hash):
+        Difficulty | Expected Hashes | Approx Time (135k hashes/s)
+        -----------|----------------|------------------------------
+        1 bit      | 2              | <1ms
+        2 bits     | 4              | <1ms
+        3 bits     | 8              | <1ms
+        4 bits     | 16             | <1ms
+        5 bits     | 32             | <1ms
+        6 bits     | 64             | <1ms
+        7 bits     | 128            | <1ms
+        8 bits     | 256            | ~1ms
+        9 bits     | 512            | ~2ms
+        10 bits    | 1,024          | ~4ms
+        11 bits    | 2,048          | ~8ms
+        12 bits    | 4,096          | ~15ms
+        13 bits    | 8,192          | ~30ms
+        14 bits    | 16,384         | ~60ms
+        15 bits    | 32,768         | ~120ms
+        16 bits    | 65,536         | ~240ms  (was old difficulty 4)
+        17 bits    | 131,072        | ~480ms
+        18 bits    | 262,144        | ~960ms
+        19 bits    | 524,288        | ~1.9s
+        20 bits    | 1,048,576      | ~3.8s   (was old difficulty 5)
+        21 bits    | 2,097,152      | ~7.6s
+        22 bits    | 4,194,304      | ~15s
+        23 bits    | 8,388,608      | ~30s
+        24 bits    | 16,777,216     | ~61s    (was old difficulty 6)
+        25 bits    | 33,554,432     | ~2min
+        26 bits    | 67,108,864     | ~4min
+        27 bits    | 134,217,728    | ~8min
+        28 bits    | 268,435,456    | ~16min  (was old difficulty 7 - honeypot)
+    
     Log Events:
         [PoW] ISSUED            - New challenge generated
         [PoW] VERIFIED          - Valid solution accepted
@@ -50,7 +82,7 @@
         [PoW] INVALID           - Wrong PoW solution
         [PoW] NONCE_REPLAY      - Attempted nonce reuse
         [PoW] RATE_LIMITED      - Too many requests from IP
-        [PoW] FAKE_ENGINE       - Difficulty 7 trap triggered (bot detected)
+        [PoW] FAKE_ENGINE       - Difficulty 28 trap triggered (bot detected)
         [PoW] RECHALLENGE       - Solution too fast, issuing new challenge
         [PoW] TIMING_VIOLATION  - Client suspicion score submitted too quickly
     
@@ -276,7 +308,7 @@ local function verify_challenge(challenge, remote_addr, host, uri)
     return true, difficulty, tstamp
 end
 
--- Verify SHA256 solution (check leading zeros on server)
+-- Verify SHA256 solution (check leading zero BITS on server)
 local function verify_solution(challenge, nonce, difficulty)
     -- These locations are possibly different for non-Debian/Ubuntu distros
     local resty_sha256 = require "nginx.sha256"
@@ -287,21 +319,52 @@ local function verify_solution(challenge, nonce, difficulty)
     local digest = sha:final()
     local hex = str.to_hex(digest)
     
-    local target = string_rep("0", difficulty)
-    return hex:sub(1, difficulty) == target, hex
+    -- Count leading zero BITS (not hex digits)
+    -- difficulty is now in bits (1-28)
+    -- Each hex digit = 4 bits
+    -- We check the hash as bytes and count leading zero bits
+    local zero_bits = 0
+    for i = 1, #digest do
+        local byte = digest:byte(i)
+        if byte == 0 then
+            zero_bits = zero_bits + 8
+        else
+            -- Count leading zeros in this byte
+            local leading_zeros = 0
+            for bit = 7, 0, -1 do
+                if bit.band(byte, bit.lshift(1, bit)) == 0 then
+                    leading_zeros = leading_zeros + 1
+                else
+                    break
+                end
+            end
+            zero_bits = zero_bits + leading_zeros
+            break
+        end
+    end
+    
+    return zero_bits >= difficulty, hex
 end
 
 -- Check if solve time is suspiciously fast for given difficulty, preventing SHA256 acceleration
 local function is_suspiciously_fast(test_difficulty, solve_time_ms)
-    if test_difficulty < 6 then
+    -- Check for difficulties >= 20 bits (was old difficulty 5)
+    if test_difficulty < 20 then
         return false  -- Don't check lower difficulties
     end
     
     -- Base thresholds (very conservative - allows 10-100x faster than expected)
+    -- Expected time at 135k hashes/s: 2^difficulty / 135000 seconds
     local thresholds = {
-        [5] = 1000,    -- 1 second (expected ~8s at 135k hash/s)
-        [6] = 10000,   -- 10 seconds (expected ~2min)
-        [7] = 120000   -- 2 minutes (expected ~33min)
+        [20] = 1000,     -- 1 second (expected ~3.8s)
+        [21] = 2000,     -- 2 seconds (expected ~7.6s)
+        [22] = 4000,     -- 4 seconds (expected ~15s)
+        [23] = 8000,     -- 8 seconds (expected ~30s)
+        [24] = 15000,    -- 15 seconds (expected ~61s)
+        [25] = 30000,    -- 30 seconds (expected ~2min)
+        [26] = 60000,    -- 1 minute (expected ~4min)
+        [27] = 120000,   -- 2 minutes (expected ~8min)
+        [28] = 240000    -- 4 minutes (expected ~16min)
     }
     
     local base_threshold = thresholds[test_difficulty]
@@ -327,7 +390,9 @@ function _M.check(custom_difficulty)
     end
 
     -- Start Main Logic
-    local pow_difficulty = math_max(1, math_min(6, custom_difficulty or 3))  -- Clamp configured difficulty to safe range (1-6)
+    -- Difficulty is now in BITS (1-28), clamp to safe range
+    -- Default 12 bits = 4096 hashes (was old difficulty 3 equivalent)
+    local pow_difficulty = math_max(1, math_min(28, custom_difficulty or 12))
     local remote_addr = get_client_ip()
     local current_time = ngx_time()
     local expire_ts = current_time + config.expire_time
@@ -439,9 +504,9 @@ function _M.check(custom_difficulty)
                 return ngx_exit(403)
             end
 
-            -- Difficulty 7 honeypot trap: reject if CLIENT intentionally pushed to 7
+            -- Difficulty 28 honeypot trap: reject if CLIENT intentionally pushed to 28
             -- This catches fake engines that failed client-side detection tests
-            if server_difficulty >= 7 then
+            if server_difficulty >= 28 then
                 log_challenge("FAKE_ENGINE", remote_addr, {
                     nonce = nonce,
                     hash_prefix = hash:sub(1, 8),
@@ -518,7 +583,8 @@ function _M.check(custom_difficulty)
 
         -- Calculate difficulty based on server-side detection
         local server_suspicion = detect_server_suspicion(headers)
-        local effective_difficulty = math_min(pow_difficulty + math_floor((server_suspicion + client_suspicion) / 2), 7)
+        -- Effective difficulty: base + average of server/client suspicion (capped at 28)
+        local effective_difficulty = math_min(pow_difficulty + math_floor((server_suspicion + client_suspicion) / 2), 28)
 
         -- Generate new challenge with embedded difficulty
         local challenge = generate_challenge(remote_addr, host, uri, effective_difficulty, current_time)
@@ -648,11 +714,10 @@ function _M.check(custom_difficulty)
                     
                     // Detect teleports (>500px instant jump is suspicious)
                     if (distance > 500 && timeDelta < 16) {
-                        mouseTeleports++;
-                        // console.log('Teleport detected!', { distance, timeDelta });
-                    }
+        mouseTeleports++;
+        // console.log('Teleport detected!', { distance, timeDelta });
+    }
                 }
-            }
             lastMouseTime = now;
         });
 
@@ -819,7 +884,7 @@ function _M.check(custom_difficulty)
         function parseServerDifficulty(challenge) {
             const parts = challenge.split('-');
             const diff = parseInt(parts[parts.length - 1], 10);
-            return isNaN(diff) ? 3 : Math.max(1, Math.min(7, diff));
+            return isNaN(diff) ? 12 : Math.max(1, Math.min(28, diff));
         }
 
         async function sha256(message) {
@@ -829,11 +894,14 @@ function _M.check(custom_difficulty)
             return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
         }
 
-        // Final difficulty will be determined by server after client suspicion score submission        
+        // Final difficulty will be determined by server after client suspicion score submission       
         async function solve(challenge) {
             const DIFFICULTY = parseServerDifficulty(challenge);
-            const TARGET = '0'.repeat(DIFFICULTY);
-            status(`Computing proof-of-work (Difficulty: ${DIFFICULTY})...`);
+            // Target: hash must start with DIFFICULTY zero bits
+            // Each hex digit = 4 bits, so we need DIFFICULTY/4 hex zeros (rounded up)
+            const HEX_ZEROS = Math.ceil(DIFFICULTY / 4);
+            const TARGET = '0'.repeat(HEX_ZEROS);
+            status(`Computing proof-of-work (Difficulty: ${DIFFICULTY} bits)...`);
 
             const startTime = performance.now();
             let nonce = 0;
@@ -843,7 +911,26 @@ function _M.check(custom_difficulty)
             while (true) {
                 for (let i = 0; i < CHUNK_SIZE; i++) {
                     hash = await sha256(challenge + nonce);
-                    if (hash.startsWith(TARGET)) {
+                    // Check if hash starts with required number of zero BITS
+                    // Convert to bytes and count leading zero bits
+                    let zeroBits = 0;
+                    for (let j = 0; j < hash.length; j += 2) {
+                        const byte = parseInt(hash.slice(j, j+2), 16);
+                        if (byte === 0) {
+                            zeroBits += 8;
+                        } else {
+                            // Count leading zeros in this byte
+                            for (let bit = 7; bit >= 0; bit--) {
+                                if ((byte & (1 << bit)) === 0) {
+                                    zeroBits++;
+                                } else {
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    if (zeroBits >= DIFFICULTY) {
                         const elapsed = performance.now() - startTime;
                         stats(`${nonce.toLocaleString()} hashes in ${(elapsed/1000).toFixed(2)}s`);
                         return { nonce: nonce.toString(), elapsed: Math.round(elapsed) };
@@ -855,7 +942,7 @@ function _M.check(custom_difficulty)
             }
         }
 
-        // Send the PoW solution back to the server for verification        
+        // Send the PoW solution back to the server for verification       
         async function submit(challenge, nonce, elapsed) {
             status('Verifying...');
             const res = await fetch(location.href, {
@@ -945,7 +1032,7 @@ function _M.check(custom_difficulty)
 </html>]]
 
         -- Some very basic minification stripping comments, newlines, and excessive spaces
-        html = html:gsub("([^:])//[^\n]*", "%1")
+        html = html:gsub("([^:])//[^\\n]*", "%1")
         html = html:gsub("\n+", " ")
         html = html:gsub("  +", " ")
         html = html:gsub(">%s+<", "><")
